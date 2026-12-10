@@ -1,0 +1,95 @@
+name: Build Windows
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Godot 4
+        uses: chickensoft-games/setup-godot@v2
+        with:
+          version: 4.3.3
+          use-dotnet: false
+          include-templates: true
+
+      - name: Verify Godot and export templates
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Write-Host "=== GODOT ==="
+          godot --version
+
+          Write-Host "=== EXPORT TEMPLATES ==="
+          $templateRoot = Join-Path $env:APPDATA "Godot\export_templates\4.3.3.stable"
+          if (!(Test-Path $templateRoot)) {
+            throw "Godot Windows export templates are missing: $templateRoot"
+          }
+
+          Get-ChildItem $templateRoot -Force
+
+          $release = Join-Path $templateRoot "windows_release_x86_64.exe"
+          if (!(Test-Path $release)) {
+            throw "Windows x86_64 release export template is missing: $release"
+          }
+
+      - name: Prepare build directory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Remove-Item -Recurse -Force "build" -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force "build/windows" | Out-Null
+
+      - name: Import project
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          godot --headless --path "$env:GITHUB_WORKSPACE" --import --quit
+
+      - name: Export Windows build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $output = Join-Path $env:GITHUB_WORKSPACE "build/windows/Game.exe"
+          $log = Join-Path $env:GITHUB_WORKSPACE "build/export.log"
+
+          Write-Host "Export target: $output"
+
+          & godot --headless --verbose --path "$env:GITHUB_WORKSPACE" `
+            --export-release "Windows Desktop" "$output" 2>&1 |
+            Tee-Object -FilePath $log
+
+          $exitCode = $LASTEXITCODE
+          Write-Host "Godot exit code: $exitCode"
+
+          Write-Host "=== BUILD DIRECTORY ==="
+          Get-ChildItem "$env:GITHUB_WORKSPACE/build" -Recurse -Force |
+            Select-Object FullName, Length, LastWriteTime
+
+          if ($exitCode -ne 0) {
+            throw "Godot export failed with exit code $exitCode. See build/export.log."
+          }
+
+          if (!(Test-Path -LiteralPath $output)) {
+            throw "Game.exe was not created at $output. See build/export.log."
+          }
+
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: game-windows
+          path: |
+            build/windows/Game.exe
+            build/windows/Game.pck
+          if-no-files-found: error
